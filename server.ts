@@ -7,11 +7,14 @@ import { createServer as createViteServer } from 'vite';
 import * as dotenv from 'dotenv';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
+  CheckInValidationError,
   callNextTicket,
+  cancelCurrentTicket,
   checkInBookingAtKiosk,
   completeCurrentTicket,
   createBooking,
   dismissCounterFeedback,
+  executeManualCall,
   getAllSites,
   getDashboardAnalytics,
   getOrCreateUser,
@@ -20,8 +23,11 @@ import {
   getSiteSnapshot,
   getSystemConfig,
   getTimeSlotsAvailability,
+  issuePriorityPending,
   issueWalkInTicket,
   lookupTicketByCode,
+  markCustomerArrived,
+  previewManualCall,
   recallCurrentTicket,
   restorePendingTicket,
   skipCurrentTicket,
@@ -30,8 +36,10 @@ import {
   transferCurrentTicket,
   undoTransferTicket,
   updateCounterStatus,
+  updateSiteAlerts,
   updateSiteMarquee,
   updateSystemConfig,
+  verifyPriorityPending,
 } from './src/db/qms-service.ts';
 
 dotenv.config();
@@ -178,10 +186,10 @@ async function startServer() {
     }
   });
 
-  // --- KIOSK ROUTES (Walk-in & Multi-site QR Check-in) ---
+  // --- KIOSK & RECEPTIONIST ROUTES ---
   app.post('/api/kiosk/walk-in', async (req, res) => {
     try {
-      const { siteId, serviceId, citizenName, citizenIdNumber } = req.body ?? {};
+      const { siteId, serviceId, citizenName, citizenIdNumber, idSource } = req.body ?? {};
       if (!Number.isInteger(Number(siteId)) || !Number.isInteger(Number(serviceId))) {
         res.status(400).json({ error: 'Thiếu thông tin Khu vực hoặc Thủ tục.' });
         return;
@@ -191,9 +199,50 @@ async function startServer() {
         serviceId: Number(serviceId),
         citizenName: typeof citizenName === 'string' ? citizenName : undefined,
         citizenIdNumber: typeof citizenIdNumber === 'string' ? citizenIdNumber : undefined,
+        idSource: typeof idSource === 'string' ? idSource : undefined,
       });
       await broadcastSiteRefresh(ticket.siteId);
       res.status(201).json({ ticket });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/kiosk/priority-pending', async (req, res) => {
+    try {
+      const { siteId, citizenName, birthYear, idSource } = req.body ?? {};
+      if (!Number.isInteger(Number(siteId))) {
+        res.status(400).json({ error: 'Thiếu mã Trung tâm.' });
+        return;
+      }
+      const pending = await issuePriorityPending({
+        siteId: Number(siteId),
+        citizenName: typeof citizenName === 'string' ? citizenName : undefined,
+        birthYear: typeof birthYear === 'string' ? birthYear : undefined,
+        idSource: typeof idSource === 'string' ? idSource : undefined,
+      });
+      await broadcastSiteRefresh(pending.siteId);
+      res.status(201).json({ pending });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/reception/priority-pendings/:pendingId/verify', async (req, res) => {
+    try {
+      const pendingId = Number(req.params.pendingId);
+      const { serviceId, approved } = req.body ?? {};
+      if (!Number.isInteger(pendingId) || !Number.isInteger(Number(serviceId))) {
+        res.status(400).json({ error: 'Vui lòng chọn lĩnh vực thủ tục để cấp số.' });
+        return;
+      }
+      const result = await verifyPriorityPending({
+        pendingId,
+        serviceId: Number(serviceId),
+        approved: Boolean(approved),
+      });
+      await broadcastSiteRefresh(result.ticket.siteId);
+      res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });
     }
@@ -213,6 +262,15 @@ async function startServer() {
       await broadcastSiteRefresh(result.ticket.siteId);
       res.status(201).json(result);
     } catch (err) {
+      if (err instanceof CheckInValidationError) {
+        res.status(400).json({
+          error: err.message,
+          failedStep: err.failedStep,
+          errorCode: err.errorCode,
+          details: err.details,
+        });
+        return;
+      }
       res.status(400).json({ error: getErrorMessage(err) });
     }
   });
@@ -280,6 +338,18 @@ async function startServer() {
     }
   });
 
+  app.post('/api/counters/:counterId/arrived', async (req, res) => {
+    try {
+      const counterId = Number(req.params.counterId);
+      const source = req.body?.source === 'egov' ? 'egov' : 'staff';
+      const result = await markCustomerArrived(counterId, source);
+      await broadcastSiteRefresh(result.siteId);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
   app.post('/api/counters/:counterId/recall', async (req, res) => {
     try {
       const counterId = Number(req.params.counterId);
@@ -303,10 +373,50 @@ async function startServer() {
     }
   });
 
+  app.post('/api/counters/:counterId/cancel', async (req, res) => {
+    try {
+      const counterId = Number(req.params.counterId);
+      const reason = String(req.body?.reason || '').trim();
+      const { siteId } = await cancelCurrentTicket({ counterId, reason });
+      await broadcastSiteRefresh(siteId);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/counters/:counterId/manual-preview', async (req, res) => {
+    try {
+      const counterId = Number(req.params.counterId);
+      const q = String(req.query.q || '');
+      const preview = await previewManualCall(counterId, q);
+      res.json({ preview });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/counters/:counterId/manual-call', async (req, res) => {
+    try {
+      const counterId = Number(req.params.counterId);
+      const { query, reason } = req.body ?? {};
+      const { announcement, siteId } = await executeManualCall({
+        counterId,
+        rawQuery: String(query || ''),
+        reason: typeof reason === 'string' ? reason : undefined,
+      });
+      broadcastEvent({ type: 'ticket:called', siteId, data: announcement }, siteId);
+      await broadcastSiteRefresh(siteId);
+      res.json({ announcement });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
   app.post('/api/tickets/:ticketId/restore', async (req, res) => {
     try {
       const ticketId = Number(req.params.ticketId);
-      const position = req.body?.position === 'after3' ? 'after3' : 'tail';
+      const position = req.body?.position === 'tail' ? 'tail' : 'after3';
       const { siteId } = await restorePendingTicket(ticketId, position);
       await broadcastSiteRefresh(siteId);
       res.json({ ok: true });
@@ -384,12 +494,17 @@ async function startServer() {
   app.patch('/api/counters/:counterId/status', async (req, res) => {
     try {
       const counterId = Number(req.params.counterId);
-      const status = req.body?.status;
+      const { status, pauseReason, pauseMinutes } = req.body ?? {};
       if (!['OPEN', 'PAUSED', 'CLOSED'].includes(status)) {
         res.status(400).json({ error: 'Trạng thái quầy không hợp lệ.' });
         return;
       }
-      const { siteId } = await updateCounterStatus(counterId, status);
+      const { siteId } = await updateCounterStatus(
+        counterId,
+        status,
+        typeof pauseReason === 'string' ? pauseReason : null,
+        pauseMinutes ? Number(pauseMinutes) : null,
+      );
       await broadcastSiteRefresh(siteId);
       res.json({ ok: true });
     } catch (err) {
@@ -397,11 +512,11 @@ async function startServer() {
     }
   });
 
-  // --- FEEDBACK TABLET (SIPAS) ---
+  // --- FEEDBACK TABLET (5-level + 0 timeout) ---
   app.post('/api/feedback', async (req, res) => {
     try {
       const { counterId, ticketId, rating, reasons, comment } = req.body ?? {};
-      if (!counterId || !ticketId || !rating) {
+      if (!counterId || !ticketId || rating === undefined || rating === null) {
         res.status(400).json({ error: 'Thiếu thông tin đánh giá.' });
         return;
       }
@@ -450,7 +565,6 @@ async function startServer() {
     }
   });
 
-  // Protected Admin configuration routes (verified via Firebase Auth ID token)
   app.put('/api/admin/config', requireAuth, async (req: AuthRequest, res) => {
     try {
       await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
@@ -488,6 +602,25 @@ async function startServer() {
         return;
       }
       const site = await updateSiteMarquee(siteId, marqueeText);
+      await broadcastSiteRefresh(siteId);
+      res.json({ site });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.patch('/api/admin/sites/:siteId/alerts', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
+      const siteId = Number(req.params.siteId);
+      const { urgentMarquee, emergencyAlertVi, emergencyAlertEn } = req.body ?? {};
+      const site = await updateSiteAlerts(siteId, {
+        urgentMarquee: urgentMarquee !== undefined ? (urgentMarquee ? String(urgentMarquee) : null) : undefined,
+        emergencyAlertVi:
+          emergencyAlertVi !== undefined ? (emergencyAlertVi ? String(emergencyAlertVi) : null) : undefined,
+        emergencyAlertEn:
+          emergencyAlertEn !== undefined ? (emergencyAlertEn ? String(emergencyAlertEn) : null) : undefined,
+      });
       await broadcastSiteRefresh(siteId);
       res.json({ site });
     } catch (err) {

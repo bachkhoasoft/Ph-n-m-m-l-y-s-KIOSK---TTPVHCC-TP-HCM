@@ -27,19 +27,33 @@ const NAV_ITEMS: Array<{ id: TouchpointView; label: string }> = [
   { id: 'admin', label: 'Quản Trị' },
 ];
 
-function getInitialView(): TouchpointView {
-  if (typeof window === 'undefined') return 'kiosk';
+function getInitialUrlParams(): {
+  view: TouchpointView;
+  siteParam: string | null;
+  counterParam: string | null;
+} {
+  if (typeof window === 'undefined') {
+    return { view: 'kiosk', siteParam: null, counterParam: null };
+  }
   const params = new URLSearchParams(window.location.search);
   const v = params.get('view') as TouchpointView | null;
-  if (v && NAV_ITEMS.some((i) => i.id === v)) return v;
-  return 'kiosk';
+  const view = v && NAV_ITEMS.some((i) => i.id === v) ? v : 'kiosk';
+  return {
+    view,
+    siteParam: params.get('site'),
+    counterParam: params.get('counter'),
+  };
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<TouchpointView>(getInitialView);
+  const initialParams = getInitialUrlParams();
+  const [activeView, setActiveView] = useState<TouchpointView>(initialParams.view);
   const [sites, setSites] = useState<SiteDTO[]>([]);
   const [activeSiteId, setActiveSiteId] = useState<number>(0);
   const [activeCounterId, setActiveCounterId] = useState<number | null>(null);
+  const [pendingCounterParam, setPendingCounterParam] = useState<string | null>(
+    initialParams.counterParam,
+  );
   const [snapshot, setSnapshot] = useState<SiteSnapshotDTO | null>(null);
   const [latestCall, setLatestCall] = useState<CallAnnouncementEvent | null>(null);
   const [adminRefreshSignal, setAdminRefreshSignal] = useState(0);
@@ -64,6 +78,14 @@ export default function App() {
       setSites(list);
       setActiveSiteId((prev) => {
         if (prev && list.some((s) => s.id === prev)) return prev;
+        if (initialParams.siteParam) {
+          const matched = list.find(
+            (s) =>
+              s.siteCode.toUpperCase() === initialParams.siteParam!.toUpperCase() ||
+              String(s.id) === initialParams.siteParam,
+          );
+          if (matched) return matched.id;
+        }
         return list[0]?.id ?? 0;
       });
       setInitError(null);
@@ -72,7 +94,7 @@ export default function App() {
     } finally {
       setLoadingSites(false);
     }
-  }, []);
+  }, [initialParams.siteParam]);
 
   useEffect(() => {
     loadSites();
@@ -97,8 +119,22 @@ export default function App() {
     }
   }, [activeSiteId, loadSnapshot]);
 
+  // Apply ?counter=01 URL parameter once snapshot loads (Appendix Section 2.5)
+  useEffect(() => {
+    if (!pendingCounterParam || !snapshot) return;
+    const matched = snapshot.counters.find(
+      (c) =>
+        c.counterNumber === pendingCounterParam.padStart(2, '0') ||
+        String(c.id) === pendingCounterParam,
+    );
+    if (matched) {
+      setActiveCounterId(matched.id);
+    }
+    setPendingCounterParam(null);
+  }, [pendingCounterParam, snapshot]);
+
   // Real-time WebSocket Subscription (<0.5s push from Server -> all touchpoints)
-  useQmsSocket({
+  const { connected } = useQmsSocket({
     siteId: activeSiteId || undefined,
     channel: activeView === 'admin' ? 'admin' : 'site',
     onSnapshot: (snap) => {
@@ -138,7 +174,6 @@ export default function App() {
       {/* Official 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <button
             onClick={() => setActiveView('kiosk')}
             className="text-base sm:text-lg font-extrabold tracking-tight text-[#0047AB] whitespace-nowrap shrink-0 text-left"
@@ -146,7 +181,6 @@ export default function App() {
             QMS Hành Chính Công
           </button>
 
-          {/* Zone 2: Clean Single-line Touchpoint Navigation Links */}
           <nav className="flex items-center gap-4 lg:gap-6 overflow-x-auto no-scrollbar">
             {NAV_ITEMS.map((item) => {
               const active = activeView === item.id;
@@ -166,7 +200,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
           <div className="flex items-center shrink-0">
             {user ? (
               <button
@@ -190,7 +223,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Area */}
       <main className="flex-1">
         {loadingSites ? (
           <div className="max-w-3xl mx-auto py-24 text-center space-y-3">
@@ -219,6 +251,7 @@ export default function App() {
                 snapshot={snapshot}
                 pendingQrCode={pendingQrCode}
                 onConsumePendingQr={() => setPendingQrCode(null)}
+                connected={connected}
               />
             )}
 
@@ -235,6 +268,7 @@ export default function App() {
                 onSelectCounter={setActiveCounterId}
                 snapshot={snapshot}
                 onRefresh={() => loadSnapshot(activeSiteId)}
+                connected={connected}
               />
             )}
 
@@ -245,6 +279,7 @@ export default function App() {
                 onSelectSite={handleSelectSite}
                 snapshot={snapshot}
                 latestCall={latestCall}
+                connected={connected}
               />
             )}
 
@@ -256,6 +291,7 @@ export default function App() {
                 activeCounterId={activeCounterId}
                 onSelectCounter={setActiveCounterId}
                 snapshot={snapshot}
+                connected={connected}
               />
             )}
 
@@ -268,6 +304,7 @@ export default function App() {
                 onSelectCounter={setActiveCounterId}
                 snapshot={snapshot}
                 onRefresh={() => loadSnapshot(activeSiteId)}
+                connected={connected}
               />
             )}
 

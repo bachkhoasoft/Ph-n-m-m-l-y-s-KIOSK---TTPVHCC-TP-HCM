@@ -18,6 +18,9 @@ export interface SiteDTO {
   lng: number;
   isOfflineMode: boolean;
   marqueeText: string;
+  urgentMarquee: string | null;
+  emergencyAlertVi: string | null;
+  emergencyAlertEn: string | null;
 }
 
 export interface ServiceDTO {
@@ -37,6 +40,19 @@ export interface ServiceDTO {
   note: string | null;
   todayCount?: number;
   waitingCount?: number;
+  openCountersCount?: number;
+  estimatedWaitMinutes?: number;
+  currentCallingNumber?: string | null;
+  loadLevel?: 'low' | 'medium' | 'high';
+  isQuotaLow?: boolean;
+}
+
+export interface TransferGuideDTO {
+  ticketNumber: string;
+  toCounterNumber: string;
+  toDepartment: string;
+  originCounterNumber: string;
+  expiresAt: string;
 }
 
 export interface CounterDTO {
@@ -47,6 +63,8 @@ export interface CounterDTO {
   primaryPrefixes: string;
   secondaryPrefixes: string;
   status: 'OPEN' | 'PAUSED' | 'CLOSED';
+  pauseReason: string | null;
+  pauseUntil: string | null;
   staffName: string;
   staffCode: string;
   staffTitle: string;
@@ -55,11 +73,36 @@ export interface CounterDTO {
   shiftStartTime: string | null;
   currentTicketId: number | null;
   feedbackTicketId: number | null;
+  lastFeedbackStatus: string | null;
+  transferGuide: TransferGuideDTO | null;
   currentTicket?: TicketDTO | null;
   feedbackTicket?: TicketDTO | null;
   upcomingTickets?: TicketDTO[];
+  sharedCounterNumbers?: string[];
   waitingCount?: number;
   estimatedWaitMinutes?: number;
+  todayCompletedCount?: number;
+  todayAvgHandleMinutes?: number;
+  todayManualCallCount?: number;
+  todayManualCallPercent?: number;
+}
+
+export interface PriorityPendingDTO {
+  id: number;
+  siteId: number;
+  siteCode?: string;
+  siteName?: string;
+  pendingDate: string;
+  sequenceNumber: number;
+  pendingCode: string; // XN-0001
+  citizenName: string | null;
+  birthYear: string | null;
+  idSource: string | null;
+  status: 'PENDING' | 'APPROVED_VIP' | 'DOWNGRADED_NORMAL' | 'EXPIRED';
+  issuedTicketId: number | null;
+  issuedTicketNumber: string | null;
+  createdAt: string;
+  expiresAt: string;
 }
 
 export interface TicketDTO {
@@ -71,17 +114,25 @@ export interface TicketDTO {
   serviceName?: string;
   categoryName?: string;
   estimatedMinutes?: number;
+  counterMapping?: string;
   bookingId: number | null;
+  bookingCode?: string | null;
+  bookingTimeSlot?: string | null;
   ticketDate: string;
   sequenceNumber: number;
   ticketNumber: string;
   fullTicketCode: string;
   prefix: string;
+  targetPrefix: string | null;
   citizenName: string | null;
   citizenIdNumber: string | null;
+  idSource: string | null;
   status: 'WAITING' | 'CALLING' | 'SERVING' | 'COMPLETED' | 'PENDING_SKIP' | 'CANCELLED';
-  priorityLevel: number;
+  priorityLevel: number; // 0=Transfer/Return, 1=Confirmed V, 2=Booking, 3=Restored, 4=Normal
   queueOrder: number;
+  shownInUpcoming: boolean;
+  overtakeCount: number;
+  isLocked: boolean;
   targetCounterId: number | null;
   originCounterId: number | null;
   originCounterNumber?: string | null;
@@ -91,6 +142,10 @@ export interface TicketDTO {
   currentCounterId: number | null;
   currentCounterNumber?: string | null;
   recallCount: number;
+  isManualCall: boolean;
+  manualCallReason: string | null;
+  overtakenCount: number;
+  cancelReason: string | null;
   issueTime: string;
   callTime: string | null;
   startTime: string | null;
@@ -99,6 +154,25 @@ export interface TicketDTO {
   waitSeconds: number | null;
   serviceSeconds: number | null;
   waitingAhead?: number;
+  estimatedWaitMinutes?: number;
+}
+
+export interface ManualCallPreviewDTO {
+  query: string;
+  normalizedNumber: string;
+  canCall: boolean;
+  actionType:
+    | 'CALL_NORMAL'
+    | 'CALL_OVERTAKE'
+    | 'CALL_PRIVATE'
+    | 'RESTORE_OR_CALL_PENDING'
+    | 'BLOCKED';
+  requiresReason: boolean;
+  overtakePeopleCount: number;
+  statusLabel: string;
+  reasonHint: string;
+  ticket: TicketDTO | null;
+  highestIssuedForPrefix?: string | null;
 }
 
 export interface BookingDTO {
@@ -118,6 +192,7 @@ export interface BookingDTO {
   status: 'BOOKED' | 'CHECKED_IN' | 'CANCELLED' | 'EXPIRED';
   qrPayload: string;
   checkedInTicketId: number | null;
+  checkedInAt?: string | null;
   createdAt: string;
 }
 
@@ -131,9 +206,11 @@ export interface FeedbackDTO {
   counterId: number;
   counterNumber?: string;
   staffName: string;
-  rating: number;
+  rating: number; // 1..5, 0 = Không đánh giá
   reasons: string[];
   comment: string | null;
+  isSuspectedProxy: boolean;
+  responseMs: number | null;
   createdAt: string;
 }
 
@@ -144,10 +221,27 @@ export interface SystemConfigDTO {
   lunchStart: string;
   lunchEnd: string;
   enforceWorkingHours: boolean;
-  maxSkippedTimes: number;
+  maxSkippedTimes: number; // Max_Calls (default 3)
   ticketPadding: number;
   autoCancelTime: string;
   vipDelaySteps: number;
+  delayPriority: number;
+  delayBooking: number;
+  delayRestore: number;
+  showWindow: number;
+  maxOvertake: number;
+  waitLockMinutes: number;
+  recallGapSeconds: number;
+  pendingTimeMinutes: number;
+  transferUndoSeconds: number;
+  allowManualCall: boolean;
+  manualReasonRequired: boolean;
+  manualCallAlertPercent: number;
+  priorityPendingValidMin: number;
+  quotaLowPercent: number;
+  callMergeMode: 'sequential' | 'batch';
+  proxyThresholdMs: number;
+  etaRoundingMinutes: number;
   waitingAlertThreshold: number;
   bookingWindowMinutes: number;
   slotMaxQuota: number;
@@ -164,8 +258,13 @@ export interface CallAnnouncementEvent {
   counterNumber: string;
   counterName: string;
   serviceName: string;
+  priorityLevel: number;
+  isBooking: boolean;
   isRecall: boolean;
+  recallCount: number;
   isReturn: boolean;
+  originCounterNumber: string | null;
+  nextTicketNumber: string | null;
   timestamp: string;
 }
 
@@ -175,6 +274,8 @@ export interface SiteSnapshotDTO {
   counters: CounterDTO[];
   waitingTickets: TicketDTO[];
   pendingTickets: TicketDTO[];
+  handledTickets: TicketDTO[]; // Completed / Cancelled / Skipped today for Staff "Đã phục vụ" tab
+  priorityPendings: PriorityPendingDTO[]; // XN-xxxx waiting for Receptionist verification
   recentCalled: Array<{
     ticketId: number;
     ticketNumber: string;
@@ -183,6 +284,7 @@ export interface SiteSnapshotDTO {
     serviceName: string;
     status: string;
     priorityLevel: number;
+    isBooking: boolean;
     callTime: string;
   }>;
   recentTransfersByCounter: Record<
@@ -207,10 +309,20 @@ export interface DashboardAnalyticsDTO {
     avgWaitMinutes: number;
     avgHandleMinutes: number;
     avgRating: number;
+    satisfiedPercent: number; // Levels 4-5
     totalFeedbacks: number;
-    negativeFeedbacks: number;
+    noRatingCount: number;
+    noRatingPercent: number;
+    negativeFeedbacks: number; // Levels 1-2
+    suspectedProxyCount: number;
+    manualCallCount: number;
+    manualCallPercent: number;
     waitingAlertThreshold: number;
   };
+  cancelReasonStats: Array<{
+    reason: string;
+    count: number;
+  }>;
   siteComparison: Array<{
     siteId: number;
     siteCode: string;
@@ -251,6 +363,9 @@ export interface DashboardAnalyticsDTO {
     avgHandleMinutes: number;
     workingHours: number;
     efficiencyPercent: number;
+    manualCallCount: number;
+    manualCallPercent: number;
+    isManualCallAlert: boolean;
     poorRatingsCount: number;
     avgRating: number;
   }>;

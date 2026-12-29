@@ -55,6 +55,9 @@ export default function AdminDashboardView({
   const [loading, setLoading] = useState(true);
   const [configDraft, setConfigDraft] = useState<SystemConfigDTO | null>(null);
   const [marqueeDrafts, setMarqueeDrafts] = useState<Record<number, string>>({});
+  const [urgentDrafts, setUrgentDrafts] = useState<Record<number, string>>({});
+  const [emergencyViDrafts, setEmergencyViDrafts] = useState<Record<number, string>>({});
+  const [emergencyEnDrafts, setEmergencyEnDrafts] = useState<Record<number, string>>({});
   const [saveMessage, setSaveMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -91,11 +94,20 @@ export default function AdminDashboardView({
   }, [fetchAnalytics]);
 
   useEffect(() => {
-    const next: Record<number, string> = {};
+    const nextMarquee: Record<number, string> = {};
+    const nextUrgent: Record<number, string> = {};
+    const nextEmVi: Record<number, string> = {};
+    const nextEmEn: Record<number, string> = {};
     for (const s of sites) {
-      next[s.id] = s.marqueeText;
+      nextMarquee[s.id] = s.marqueeText;
+      nextUrgent[s.id] = s.urgentMarquee ?? '';
+      nextEmVi[s.id] = s.emergencyAlertVi ?? '';
+      nextEmEn[s.id] = s.emergencyAlertEn ?? '';
     }
-    setMarqueeDrafts(next);
+    setMarqueeDrafts(nextMarquee);
+    setUrgentDrafts(nextUrgent);
+    setEmergencyViDrafts(nextEmVi);
+    setEmergencyEnDrafts(nextEmEn);
   }, [sites]);
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -187,6 +199,39 @@ export default function AdminDashboardView({
     }
   };
 
+  const handleSaveSiteAlerts = async (
+    siteId: number,
+    override?: { urgentMarquee?: string | null; emergencyAlertVi?: string | null; emergencyAlertEn?: string | null },
+  ) => {
+    if (!isAuthenticated) {
+      setSaveMessage({
+        type: 'err',
+        text: 'Vui lòng đăng nhập tài khoản Quản trị để phát/tắt thông báo khẩn cấp TV.',
+      });
+      return;
+    }
+    try {
+      const payload = override ?? {
+        urgentMarquee: urgentDrafts[siteId] || null,
+        emergencyAlertVi: emergencyViDrafts[siteId] || null,
+        emergencyAlertEn: emergencyEnDrafts[siteId] || null,
+      };
+      const res = await authFetch(`/api/admin/sites/${siteId}/alerts`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không thể cập nhật thông báo khẩn.');
+      setSaveMessage({ type: 'ok', text: 'Đã cập nhật cảnh báo TV Sảnh tức thời.' });
+      onSitesChanged();
+    } catch (err) {
+      setSaveMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Lỗi cập nhật cảnh báo TV.',
+      });
+    }
+  };
+
   const handleExportExcel = () => {
     if (!analytics) return;
     const wb = XLSX.utils.book_new();
@@ -204,7 +249,11 @@ export default function AdminDashboardView({
         'Hủy / Bỏ qua': analytics.summary.missedOrCancelled,
         'AWT - Chờ TB (phút)': analytics.summary.avgWaitMinutes,
         'AHT - Xử lý TB (phút)': analytics.summary.avgHandleMinutes,
-        'Điểm SIPAS TB (/5.0)': analytics.summary.avgRating,
+        'Hài lòng tại quầy (/5.0)': analytics.summary.avgRating,
+        'Tỷ lệ hài lòng 4-5 (%)': analytics.summary.satisfiedPercent,
+        'Tỷ lệ không đánh giá (%)': analytics.summary.noRatingPercent,
+        'Nghi bấm hộ (<1s)': analytics.summary.suspectedProxyCount,
+        'Tỷ lệ gọi chỉ định (%)': analytics.summary.manualCallPercent,
       },
     ]);
     XLSX.utils.book_append_sheet(wb, summarySheet, 'Tong_Quan');
@@ -221,8 +270,10 @@ export default function AdminDashboardView({
         'AHT (phút)': s.avgHandleMinutes,
         'Giờ làm việc': s.workingHours,
         'Hiệu suất (%)': s.efficiencyPercent,
-        'Đánh giá kém (1-2 sao)': s.poorRatingsCount,
-        'Điểm SIPAS TB': s.avgRating,
+        'Gọi chỉ định': s.manualCallCount,
+        'Tỷ lệ gọi chỉ định (%)': s.manualCallPercent,
+        'Đánh giá kém (1-2)': s.poorRatingsCount,
+        'Hài lòng TB (/5)': s.avgRating,
       })),
     );
     XLSX.utils.book_append_sheet(wb, staffSheet, 'Hieu_Suat_Can_Bo');
@@ -238,6 +289,16 @@ export default function AdminDashboardView({
     );
     XLSX.utils.book_append_sheet(wb, svcSheet, 'Chat_Luong_SLA');
 
+    if (analytics.cancelReasonStats.length > 0) {
+      const cancelSheet = XLSX.utils.json_to_sheet(
+        analytics.cancelReasonStats.map((c) => ({
+          'Lý do hủy số': c.reason,
+          'Số lượng': c.count,
+        })),
+      );
+      XLSX.utils.book_append_sheet(wb, cancelSheet, 'Thong_Ke_Huy_So');
+    }
+
     const dateTag = new Date().toISOString().slice(0, 10);
     XLSX.writeFile(wb, `Bao_Cao_QMS_HanhChinhCong_${dateTag}.xlsx`);
   };
@@ -252,10 +313,10 @@ export default function AdminDashboardView({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900">
-            Dashboard Quản Trị &amp; Báo Cáo Đa Điểm (QMS Analytics &amp; SIPAS)
+            Dashboard Quản Trị &amp; Báo Cáo Đa Điểm (QMS v2.1.1)
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Giám sát trực tuyến 3 Trung tâm · Phân quyền Super Admin / Site Admin · Tự động làm mới mỗi 10 giây
+            Giám sát trực tuyến 3 Trung tâm · Mức độ hài lòng tại quầy (tham khảo SIPAS) · Làm mới mỗi 10 giây
           </p>
         </div>
 
@@ -337,9 +398,9 @@ export default function AdminDashboardView({
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'monitor', label: 'Giám sát Trung tâm & Heatmap' },
-          { id: 'performance', label: 'Hiệu suất Cán bộ & SIPAS' },
+          { id: 'performance', label: 'Hiệu suất & Hài lòng tại quầy' },
           { id: 'traffic', label: 'Lưu lượng & Dự báo' },
-          { id: 'config', label: 'Cấu hình Tham số động & Failover' },
+          { id: 'config', label: 'Cấu hình Tham số động & Cảnh báo TV' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -435,18 +496,62 @@ export default function AdminDashboardView({
                       {summary!.completed}
                     </div>
                     <div className="text-xs text-slate-500 mt-1 tabular-nums">
-                      SIPAS: {summary!.avgRating}/5.0 ({summary!.totalFeedbacks} đánh giá)
+                      Hài lòng (4–5): <strong className="text-[#1B873F]">{summary!.satisfiedPercent}%</strong> · {summary!.avgRating}/5
                     </div>
                   </div>
 
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5">
-                    <div className="text-xs font-semibold text-slate-500">Chờ nhỡ / Hủy</div>
-                    <div className="font-ticket text-4xl font-bold text-slate-600 mt-2">
-                      {summary!.missedOrCancelled}
+                  <div
+                    className={`rounded-2xl border p-5 ${
+                      summary!.manualCallPercent > (analytics.config.manualCallAlertPercent ?? 10) &&
+                      summary!.manualCallCount > 0
+                        ? 'bg-red-50 border-[#DA251D]'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-slate-500">Gọi chỉ định &amp; Hủy/Nhỡ</div>
+                    <div className="font-ticket text-4xl font-bold text-slate-800 mt-2">
+                      {summary!.manualCallPercent}%
                     </div>
-                    <div className="text-xs text-slate-500 mt-1">
-                      Gọi 3 lần không có mặt
+                    <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                      {summary!.manualCallCount} lượt vượt · Hủy/Nhỡ: {summary!.missedOrCancelled}
                     </div>
+                  </div>
+                </div>
+
+                {/* v2.1.1 Quality & Audit Strip */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-bold text-slate-500">Không đánh giá (Hết 15s)</p>
+                      <p className="font-ticket text-2xl font-bold text-slate-900 mt-0.5">
+                        {summary!.noRatingCount} lượt ({summary!.noRatingPercent}%)
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500">Ghi nhận mức 0</span>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-bold text-slate-500">Nghi bấm hộ (&lt;{analytics.config.proxyThresholdMs}ms)</p>
+                      <p className={`font-ticket text-2xl font-bold mt-0.5 ${summary!.suspectedProxyCount > 0 ? 'text-[#DA251D]' : 'text-[#1B873F]'}`}>
+                        {summary!.suspectedProxyCount} phiếu
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500">Cờ kiểm tra chéo</span>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                    <p className="text-xs font-bold text-slate-500">Thống kê Hủy số theo lý do</p>
+                    {analytics.cancelReasonStats.length === 0 ? (
+                      <p className="text-xs text-slate-500 mt-1">Chưa có phiếu hủy hôm nay.</p>
+                    ) : (
+                      <div className="mt-1 space-y-0.5 text-xs font-semibold text-slate-800">
+                        {analytics.cancelReasonStats.slice(0, 3).map((cr) => (
+                          <div key={cr.reason} className="flex justify-between">
+                            <span className="truncate pr-2">{cr.reason}</span>
+                            <span className="font-mono font-bold text-[#DA251D]">{cr.count}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -601,10 +706,10 @@ export default function AdminDashboardView({
                           <th className="px-4 py-3 text-right">Đã gọi</th>
                           <th className="px-4 py-3 text-right">Hoàn thành</th>
                           <th className="px-4 py-3 text-right">AHT (phút)</th>
-                          <th className="px-4 py-3 text-right">Giờ làm</th>
+                          <th className="px-4 py-3 text-right">Gọi chỉ định</th>
                           <th className="px-4 py-3 text-right">Hiệu suất</th>
-                          <th className="px-4 py-3 text-right">Kém (1-2★)</th>
-                          <th className="px-6 py-3 text-right">SIPAS</th>
+                          <th className="px-4 py-3 text-right">Kém (1-2)</th>
+                          <th className="px-6 py-3 text-right">Hài lòng</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -620,11 +725,22 @@ export default function AdminDashboardView({
                               {st.siteCode} · Quầy {st.counterNumber}
                             </td>
                             <td className="px-4 py-3 text-right font-mono">{st.totalCalled}</td>
-                            <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700">
+                            <td className="px-4 py-3 text-right font-mono font-bold text-[#1B873F]">
                               {st.totalCompleted}
                             </td>
                             <td className="px-4 py-3 text-right font-mono">{st.avgHandleMinutes}</td>
-                            <td className="px-4 py-3 text-right font-mono">{st.workingHours}h</td>
+                            <td
+                              className={`px-4 py-3 text-right font-mono font-bold ${
+                                st.isManualCallAlert ? 'text-[#DA251D]' : 'text-slate-700'
+                              }`}
+                            >
+                              {st.manualCallPercent}% ({st.manualCallCount})
+                              {st.isManualCallAlert && (
+                                <span className="block text-[10px] font-sans text-[#DA251D]">
+                                  Vượt &gt;{analytics.config.manualCallAlertPercent}%
+                                </span>
+                              )}
+                            </td>
                             <td className="px-4 py-3 text-right font-mono font-bold">
                               {st.efficiencyPercent}%
                             </td>
@@ -699,18 +815,23 @@ export default function AdminDashboardView({
 
                     <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
                       <div>
-                        <div className="text-xs text-slate-500">Điểm hài lòng SIPAS trung bình</div>
+                        <div className="text-xs text-slate-500">
+                          Mức độ hài lòng tại quầy (tham khảo SIPAS)
+                        </div>
                         <div className="flex items-center gap-2 mt-1">
                           <Star className="w-5 h-5 text-[#FF8800] fill-[#FF8800]" />
                           <span className="font-ticket text-3xl font-bold text-slate-900">
                             {summary!.avgRating} / 5.0
                           </span>
+                          <span className="text-sm font-bold text-[#1B873F]">
+                            ({summary!.satisfiedPercent}% hài lòng)
+                          </span>
                         </div>
                       </div>
                       <div className="text-right text-xs text-slate-600 tabular-nums">
-                        <div>Tổng phản hồi: {summary!.totalFeedbacks}</div>
+                        <div>Tổng phản hồi: {summary!.totalFeedbacks} · Không đánh giá: {summary!.noRatingCount}</div>
                         <div className="text-[#DA251D] font-semibold">
-                          Đánh giá kém (1-2★): {summary!.negativeFeedbacks}
+                          Phiếu kém (1–2): {summary!.negativeFeedbacks} · Nghi bấm hộ: {summary!.suspectedProxyCount}
                         </div>
                       </div>
                     </div>
@@ -995,6 +1116,242 @@ export default function AdminDashboardView({
                     </div>
                   </div>
 
+                  {/* Appendix v2.1.1 Section 9: Queue Protection, Calling, Kiosk/TV & Anti-Proxy Parameters */}
+                  <div className="pt-4 border-t border-slate-100 space-y-4">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#002A66]">
+                      Nhóm tham số Hàng đợi 5 hạng &amp; Quy tắc bảo vệ (Phụ lục Mục 3.3 &amp; 9)
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Delay Ưu tiên V (Hạng 1)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={configDraft.delayPriority}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, delayPriority: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Delay Đặt lịch (Hạng 2)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={configDraft.delayBooking}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, delayBooking: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Delay Khôi phục (Hạng 3)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={configDraft.delayRestore}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, delayRestore: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Cửa sổ Sắp gọi (Show_Window)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          value={configDraft.showWindow}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, showWindow: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Nhường tối đa (Max_Overtake)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={configDraft.maxOvertake}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, maxOvertake: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Khóa sau chờ (phút)
+                        </label>
+                        <input
+                          type="number"
+                          min={10}
+                          max={120}
+                          value={configDraft.waitLockMinutes}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, waitLockMinutes: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#002A66] pt-2">
+                      Gọi số, Chế độ gộp loa TV, Phiếu XN &amp; Chống bấm hộ
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Giãn cách gọi lại (giây)
+                        </label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={60}
+                          value={configDraft.recallGapSeconds}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, recallGapSeconds: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Giữ số nhỡ (phút)
+                        </label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={90}
+                          value={configDraft.pendingTimeMinutes}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, pendingTimeMinutes: Number(e.target.value) })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Cảnh báo gọi chỉ định (%)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={configDraft.manualCallAlertPercent}
+                          onChange={(e) =>
+                            setConfigDraft({
+                              ...configDraft,
+                              manualCallAlertPercent: Number(e.target.value),
+                            })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Hiệu lực phiếu XN (phút)
+                        </label>
+                        <input
+                          type="number"
+                          min={10}
+                          max={120}
+                          value={configDraft.priorityPendingValidMin}
+                          onChange={(e) =>
+                            setConfigDraft({
+                              ...configDraft,
+                              priorityPendingValidMin: Number(e.target.value),
+                            })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Ngưỡng bấm hộ (ms)
+                        </label>
+                        <input
+                          type="number"
+                          min={300}
+                          max={5000}
+                          step={100}
+                          value={configDraft.proxyThresholdMs}
+                          onChange={(e) =>
+                            setConfigDraft({
+                              ...configDraft,
+                              proxyThresholdMs: Number(e.target.value),
+                            })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Chế độ loa TV Sảnh
+                        </label>
+                        <select
+                          value={configDraft.callMergeMode}
+                          onChange={(e) =>
+                            setConfigDraft({
+                              ...configDraft,
+                              callMergeMode: e.target.value === 'batch' ? 'batch' : 'sequential',
+                            })
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+                        >
+                          <option value="sequential">(a) Tuần tự từng số</option>
+                          <option value="batch">(b) Gộp tối đa 3 số</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-6 pt-1 text-xs font-bold text-slate-800">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={configDraft.allowManualCall}
+                          onChange={(e) =>
+                            setConfigDraft({ ...configDraft, allowManualCall: e.target.checked })
+                          }
+                          className="w-4 h-4 accent-[#0047AB]"
+                        />
+                        Cho phép Gọi số chỉ định
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={configDraft.manualReasonRequired}
+                          onChange={(e) =>
+                            setConfigDraft({
+                              ...configDraft,
+                              manualReasonRequired: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 accent-[#0047AB]"
+                        />
+                        Bắt buộc lý do khi gọi vượt lượt
+                      </label>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
                     <div>
                       <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1">
@@ -1102,6 +1459,66 @@ export default function AdminDashboardView({
                           >
                             Cập nhật chữ chạy TV
                           </button>
+                        </div>
+
+                        {/* Appendix Section 5.3: Urgent Red Marquee & Fullscreen Bilingual Emergency Alert */}
+                        <div className="rounded-xl bg-red-50/70 border border-red-200 p-3.5 space-y-2.5">
+                          <p className="text-[11px] font-extrabold uppercase text-[#DA251D]">
+                            Cảnh báo Khẩn trên TV Sảnh (Chữ chạy đỏ / Toàn màn hình song ngữ)
+                          </p>
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={urgentDrafts[s.id] ?? ''}
+                              onChange={(e) =>
+                                setUrgentDrafts({ ...urgentDrafts, [s.id]: e.target.value })
+                              }
+                              placeholder="Chữ chạy đỏ khẩn (để trống = tắt)..."
+                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={emergencyViDrafts[s.id] ?? ''}
+                              onChange={(e) =>
+                                setEmergencyViDrafts({ ...emergencyViDrafts, [s.id]: e.target.value })
+                              }
+                              placeholder="Khẩn toàn màn hình (Tiếng Việt)..."
+                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={emergencyEnDrafts[s.id] ?? ''}
+                              onChange={(e) =>
+                                setEmergencyEnDrafts({ ...emergencyEnDrafts, [s.id]: e.target.value })
+                              }
+                              placeholder="Emergency Fullscreen (English)..."
+                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveSiteAlerts(s.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#DA251D] hover:bg-[#B81C15] text-white text-xs font-extrabold"
+                            >
+                              Phát cảnh báo lên TV Sảnh
+                            </button>
+                            {(s.urgentMarquee || s.emergencyAlertVi) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSaveSiteAlerts(s.id, {
+                                    urgentMarquee: null,
+                                    emergencyAlertVi: null,
+                                    emergencyAlertEn: null,
+                                  })
+                                }
+                                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-bold"
+                              >
+                                Tắt toàn bộ cảnh báo khẩn
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}

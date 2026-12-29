@@ -1,11 +1,12 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-display: "Oswald", sans-serif;
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-display: "Roboto Condensed", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --color-cobalt: #0047AB;
-  --color-cobalt-dark: #003580;
+  --color-cobalt-dark: #002A66;
+  --color-civic-green: #1B873F;
   --color-civic-gold: #FFCC00;
   --color-civic-orange: #FF8800;
   --color-civic-red: #DA251D;
@@ -14,17 +15,25 @@
 @layer base {
   body {
     font-family: var(--font-sans);
+    line-height: 1.45;
   }
 }
 
 .font-ticket {
   font-family: var(--font-display);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Appendix 2.2: Min line-height 1.3 for uppercase Vietnamese labels so diacritics never clip */
+.label-vn-upper {
+  text-transform: uppercase;
+  line-height: 1.35;
 }
 
 @keyframes marquee-scroll {
@@ -39,28 +48,29 @@
 .animate-marquee {
   display: inline-block;
   white-space: nowrap;
-  animation: marquee-scroll 28s linear infinite;
+  animation: marquee-scroll 26s linear infinite;
 }
 
-@keyframes calling-flash {
+/* Appendix 2.4 (WCAG 2.3.1): Scale up & gentle glow 3 times at 1Hz, then remain still. No full-screen red flash. */
+@keyframes call-pulse-3x {
   0%, 100% {
-    opacity: 1;
     transform: scale(1);
+    filter: brightness(1);
   }
   50% {
-    opacity: 0.88;
-    transform: scale(1.02);
+    transform: scale(1.045);
+    filter: brightness(1.12);
   }
 }
 
-.animate-calling {
-  animation: calling-flash 0.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+.animate-call-pulse {
+  animation: call-pulse-3x 1s ease-in-out 3;
 }
 
 @keyframes slide-up-ticket {
   0% {
     opacity: 0;
-    transform: translateY(28px) scale(0.96);
+    transform: translateY(36px) scale(0.94);
   }
   100% {
     opacity: 1;
@@ -69,13 +79,28 @@
 }
 
 .animate-slide-up {
-  animation: slide-up-ticket 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: slide-up-ticket 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes draw-check {
+  0% {
+    stroke-dashoffset: 60;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-draw-check {
+  stroke-dasharray: 60;
+  animation: draw-check 0.55s ease-out forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-marquee,
-  .animate-calling,
-  .animate-slide-up {
+  .animate-call-pulse,
+  .animate-slide-up,
+  .animate-draw-check {
     animation: none;
   }
 }
