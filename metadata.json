@@ -1,0 +1,6 @@
+{
+  "name": "Hệ thống QMS Đa điểm - Trung tâm Phục vụ Hành chính công TP.HCM",
+  "description": "Phần mềm lấy số xếp hàng tự động đa điểm (TP.HCM, Bình Dương, Bà Rịa - Vũng Tàu) gồm Kiosk cấp số, Đặt lịch Mobile QR, Cán bộ quầy liên thông, TV sảnh TTS, Màn hình quầy, Tablet SIPAS và Dashboard Quản trị.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
