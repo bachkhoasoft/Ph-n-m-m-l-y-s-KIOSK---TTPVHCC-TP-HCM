@@ -5,7 +5,22 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import * as dotenv from 'dotenv';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { requireAuth, requirePermission, type AuthRequest } from './src/middleware/auth.ts';
+import { canManageTargetSite } from './src/lib/rbac.ts';
+import {
+  ForbiddenError,
+  createCounterConfig,
+  createOrInviteAdminUser,
+  createServiceConfig,
+  listAdminUsers,
+  listConfigAuditLogs,
+  listCountersForAdmin,
+  listServicesForAdmin,
+  recordAuditLog,
+  updateAdminUser,
+  updateCounterConfig,
+  updateServiceConfig,
+} from './src/db/admin-config-service.ts';
 import {
   CheckInValidationError,
   callNextTicket,
@@ -17,7 +32,6 @@ import {
   executeManualCall,
   getAllSites,
   getDashboardAnalytics,
-  getOrCreateUser,
   getRecentBookings,
   getServicesForSite,
   getSiteSnapshot,
@@ -125,11 +139,9 @@ async function startServer() {
   // --- AUTH ROUTES ---
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const uid = req.user!.uid;
-      const email = req.user!.email ?? '';
-      const displayName = req.user!.name as string | undefined;
-      const user = await getOrCreateUser(uid, email, displayName);
-      res.json({ user });
+      const all = await listAdminUsers();
+      const profile = all.find((u) => u.id === req.actor!.id) ?? null;
+      res.json({ user: profile ?? req.actor });
     } catch (err) {
       res.status(500).json({ error: getErrorMessage(err) });
     }
@@ -565,64 +577,408 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/config', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
-      const config = await updateSystemConfig(req.body ?? {});
-      const allSites = await getAllSites();
-      for (const s of allSites) {
-        await broadcastSiteRefresh(s.id);
+  app.put(
+    '/api/admin/config',
+    requireAuth,
+    requirePermission('manage_global_config'),
+    async (req: AuthRequest, res) => {
+      try {
+        const config = await updateSystemConfig(req.body ?? {});
+        await recordAuditLog({
+          actor: req.actor!,
+          siteId: null,
+          action: 'UPDATE_GLOBAL_CONFIG',
+          targetType: 'SYSTEM_CONFIG',
+          targetLabel: 'Tham số Hệ thống TP',
+          summary: `Cập nhật tham số toàn TP (giờ ${config.startTime}–${config.endTime}, giãn cách gọi lại ${config.recallGapSeconds}s, chế độ loa ${config.callMergeMode})`,
+        });
+        const allSites = await getAllSites();
+        for (const s of allSites) {
+          await broadcastSiteRefresh(s.id);
+        }
+        res.json({ config });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
       }
-      res.json({ config });
-    } catch (err) {
-      res.status(500).json({ error: getErrorMessage(err) });
-    }
-  });
+    },
+  );
 
-  app.patch('/api/admin/sites/:siteId/offline', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
-      const siteId = Number(req.params.siteId);
-      const isOfflineMode = Boolean(req.body?.isOfflineMode);
-      const site = await toggleSiteOfflineMode(siteId, isOfflineMode);
-      await broadcastSiteRefresh(siteId);
-      res.json({ site });
-    } catch (err) {
-      res.status(500).json({ error: getErrorMessage(err) });
-    }
-  });
-
-  app.patch('/api/admin/sites/:siteId/marquee', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
-      const siteId = Number(req.params.siteId);
-      const marqueeText = String(req.body?.marqueeText || '').trim();
-      if (!marqueeText) {
-        res.status(400).json({ error: 'Nội dung thông báo chân trang không được để trống.' });
-        return;
+  app.patch(
+    '/api/admin/sites/:siteId/offline',
+    requireAuth,
+    requirePermission('manage_failover_alerts'),
+    async (req: AuthRequest, res) => {
+      try {
+        const siteId = Number(req.params.siteId);
+        if (!Number.isInteger(siteId)) {
+          res.status(400).json({ error: 'Mã Trung tâm không hợp lệ.' });
+          return;
+        }
+        if (!canManageTargetSite(req.actor!, siteId)) {
+          res.status(403).json({
+            error: 'Bạn chỉ được điều khiển chế độ Offline Edge trong Trung tâm phụ trách.',
+          });
+          return;
+        }
+        const isOfflineMode = Boolean(req.body?.isOfflineMode);
+        const site = await toggleSiteOfflineMode(siteId, isOfflineMode);
+        await recordAuditLog({
+          actor: req.actor!,
+          siteId,
+          action: isOfflineMode ? 'ENABLE_OFFLINE_EDGE' : 'RESTORE_CLOUD_SYNC',
+          targetType: 'SITE',
+          targetLabel: `${site.siteCode} · ${site.siteName}`,
+          summary: isOfflineMode
+            ? `Kích hoạt chế độ dự phòng Offline Edge cho ${site.siteCode}`
+            : `Khôi phục đồng bộ Cloud trực tuyến cho ${site.siteCode}`,
+        });
+        await broadcastSiteRefresh(siteId);
+        res.json({ site });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
       }
-      const site = await updateSiteMarquee(siteId, marqueeText);
-      await broadcastSiteRefresh(siteId);
-      res.json({ site });
+    },
+  );
+
+  app.patch(
+    '/api/admin/sites/:siteId/marquee',
+    requireAuth,
+    requirePermission('manage_marquee'),
+    async (req: AuthRequest, res) => {
+      try {
+        const siteId = Number(req.params.siteId);
+        if (!Number.isInteger(siteId)) {
+          res.status(400).json({ error: 'Mã Trung tâm không hợp lệ.' });
+          return;
+        }
+        if (!canManageTargetSite(req.actor!, siteId)) {
+          res.status(403).json({
+            error: 'Bạn chỉ được cập nhật thông báo TV Sảnh trong Trung tâm phụ trách.',
+          });
+          return;
+        }
+        const marqueeText = String(req.body?.marqueeText || '').trim();
+        if (!marqueeText) {
+          res.status(400).json({ error: 'Nội dung thông báo chân trang không được để trống.' });
+          return;
+        }
+        const site = await updateSiteMarquee(siteId, marqueeText);
+        await recordAuditLog({
+          actor: req.actor!,
+          siteId,
+          action: 'UPDATE_MARQUEE',
+          targetType: 'SITE',
+          targetLabel: `${site.siteCode} · TV Sảnh`,
+          summary: `Cập nhật chữ chạy thường kỳ TV Sảnh ${site.siteCode}: "${marqueeText.slice(0, 80)}"`,
+        });
+        await broadcastSiteRefresh(siteId);
+        res.json({ site });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/sites/:siteId/alerts',
+    requireAuth,
+    requirePermission('manage_failover_alerts'),
+    async (req: AuthRequest, res) => {
+      try {
+        const siteId = Number(req.params.siteId);
+        if (!Number.isInteger(siteId)) {
+          res.status(400).json({ error: 'Mã Trung tâm không hợp lệ.' });
+          return;
+        }
+        if (!canManageTargetSite(req.actor!, siteId)) {
+          res.status(403).json({
+            error: 'Bạn chỉ được phát/tắt cảnh báo khẩn trong Trung tâm phụ trách.',
+          });
+          return;
+        }
+        const { urgentMarquee, emergencyAlertVi, emergencyAlertEn } = req.body ?? {};
+        const site = await updateSiteAlerts(siteId, {
+          urgentMarquee:
+            urgentMarquee !== undefined ? (urgentMarquee ? String(urgentMarquee) : null) : undefined,
+          emergencyAlertVi:
+            emergencyAlertVi !== undefined
+              ? emergencyAlertVi
+                ? String(emergencyAlertVi)
+                : null
+              : undefined,
+          emergencyAlertEn:
+            emergencyAlertEn !== undefined
+              ? emergencyAlertEn
+                ? String(emergencyAlertEn)
+                : null
+              : undefined,
+        });
+        const cleared = !site.urgentMarquee && !site.emergencyAlertVi;
+        await recordAuditLog({
+          actor: req.actor!,
+          siteId,
+          action: cleared ? 'CLEAR_TV_ALERTS' : 'PUBLISH_TV_ALERTS',
+          targetType: 'SITE',
+          targetLabel: `${site.siteCode} · Cảnh báo TV`,
+          summary: cleared
+            ? `Tắt toàn bộ cảnh báo khẩn TV Sảnh ${site.siteCode}`
+            : `Phát cảnh báo khẩn lên TV Sảnh ${site.siteCode}`,
+        });
+        await broadcastSiteRefresh(siteId);
+        res.json({ site });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  // --- ROLE-BASED CONFIGURATION & ACCOUNT MANAGEMENT ROUTES ---
+  app.get('/api/admin/users', async (req, res) => {
+    try {
+      const siteId = req.query.siteId ? Number(req.query.siteId) : undefined;
+      const list = await listAdminUsers(Number.isInteger(siteId) ? siteId : undefined);
+      res.json({ users: list });
     } catch (err) {
       res.status(500).json({ error: getErrorMessage(err) });
     }
   });
 
-  app.patch('/api/admin/sites/:siteId/alerts', requireAuth, async (req: AuthRequest, res) => {
+  app.post(
+    '/api/admin/users',
+    requireAuth,
+    requirePermission('manage_users_site'),
+    async (req: AuthRequest, res) => {
+      try {
+        const { email, displayName, role, siteId, assignedCounterId, departmentNote } =
+          req.body ?? {};
+        const created = await createOrInviteAdminUser(req.actor!, {
+          email: String(email || ''),
+          displayName: String(displayName || ''),
+          role: String(role || ''),
+          siteId: siteId ? Number(siteId) : null,
+          assignedCounterId: assignedCounterId ? Number(assignedCounterId) : null,
+          departmentNote: typeof departmentNote === 'string' ? departmentNote : null,
+        });
+        res.status(201).json({ user: created });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/users/:userId',
+    requireAuth,
+    requirePermission('manage_users_site'),
+    async (req: AuthRequest, res) => {
+      try {
+        const userId = Number(req.params.userId);
+        if (!Number.isInteger(userId)) {
+          res.status(400).json({ error: 'Mã tài khoản không hợp lệ.' });
+          return;
+        }
+        const { displayName, role, siteId, assignedCounterId, departmentNote, isActive } =
+          req.body ?? {};
+        const updated = await updateAdminUser(req.actor!, userId, {
+          displayName: typeof displayName === 'string' ? displayName : undefined,
+          role: typeof role === 'string' ? role : undefined,
+          siteId: siteId === undefined ? undefined : siteId === null ? null : Number(siteId),
+          assignedCounterId:
+            assignedCounterId === undefined
+              ? undefined
+              : assignedCounterId === null
+              ? null
+              : Number(assignedCounterId),
+          departmentNote:
+            departmentNote === undefined
+              ? undefined
+              : departmentNote === null
+              ? null
+              : String(departmentNote),
+          isActive: isActive === undefined ? undefined : Boolean(isActive),
+        });
+        res.json({ user: updated });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.get('/api/admin/services', async (req, res) => {
     try {
-      await getOrCreateUser(req.user!.uid, req.user!.email ?? '');
-      const siteId = Number(req.params.siteId);
-      const { urgentMarquee, emergencyAlertVi, emergencyAlertEn } = req.body ?? {};
-      const site = await updateSiteAlerts(siteId, {
-        urgentMarquee: urgentMarquee !== undefined ? (urgentMarquee ? String(urgentMarquee) : null) : undefined,
-        emergencyAlertVi:
-          emergencyAlertVi !== undefined ? (emergencyAlertVi ? String(emergencyAlertVi) : null) : undefined,
-        emergencyAlertEn:
-          emergencyAlertEn !== undefined ? (emergencyAlertEn ? String(emergencyAlertEn) : null) : undefined,
-      });
-      await broadcastSiteRefresh(siteId);
-      res.json({ site });
+      const siteId = req.query.siteId ? Number(req.query.siteId) : undefined;
+      const list = await listServicesForAdmin(Number.isInteger(siteId) ? siteId : undefined);
+      res.json({ services: list });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post(
+    '/api/admin/services',
+    requireAuth,
+    requirePermission('manage_services'),
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body ?? {};
+        const created = await createServiceConfig(req.actor!, {
+          siteId: Number(body.siteId),
+          categoryName: String(body.categoryName || ''),
+          categoryEn: typeof body.categoryEn === 'string' ? body.categoryEn : undefined,
+          categoryIcon: typeof body.categoryIcon === 'string' ? body.categoryIcon : undefined,
+          serviceName: String(body.serviceName || ''),
+          serviceEn: typeof body.serviceEn === 'string' ? body.serviceEn : undefined,
+          prefix: String(body.prefix || ''),
+          counterMapping: String(body.counterMapping || '01'),
+          estimatedMinutes: Number(body.estimatedMinutes || 15),
+          maxQuotaPerDay:
+            body.maxQuotaPerDay === '' || body.maxQuotaPerDay === null || body.maxQuotaPerDay === undefined
+              ? null
+              : Number(body.maxQuotaPerDay),
+          note: typeof body.note === 'string' ? body.note : null,
+        });
+        await broadcastSiteRefresh(created.siteId);
+        res.status(201).json({ service: created });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/services/:serviceId',
+    requireAuth,
+    requirePermission('manage_services'),
+    async (req: AuthRequest, res) => {
+      try {
+        const serviceId = Number(req.params.serviceId);
+        if (!Number.isInteger(serviceId)) {
+          res.status(400).json({ error: 'Mã thủ tục không hợp lệ.' });
+          return;
+        }
+        const body = req.body ?? {};
+        const updated = await updateServiceConfig(req.actor!, serviceId, {
+          serviceName: typeof body.serviceName === 'string' ? body.serviceName : undefined,
+          categoryName: typeof body.categoryName === 'string' ? body.categoryName : undefined,
+          counterMapping: typeof body.counterMapping === 'string' ? body.counterMapping : undefined,
+          estimatedMinutes:
+            body.estimatedMinutes !== undefined ? Number(body.estimatedMinutes) : undefined,
+          maxQuotaPerDay:
+            body.maxQuotaPerDay === undefined
+              ? undefined
+              : body.maxQuotaPerDay === '' || body.maxQuotaPerDay === null
+              ? null
+              : Number(body.maxQuotaPerDay),
+          isActive: body.isActive !== undefined ? Boolean(body.isActive) : undefined,
+          note:
+            body.note === undefined ? undefined : body.note === null ? null : String(body.note),
+        });
+        await broadcastSiteRefresh(updated.siteId);
+        res.json({ service: updated });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.get('/api/admin/counters', async (req, res) => {
+    try {
+      const siteId = req.query.siteId ? Number(req.query.siteId) : undefined;
+      const list = await listCountersForAdmin(Number.isInteger(siteId) ? siteId : undefined);
+      res.json({ counters: list });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post(
+    '/api/admin/counters',
+    requireAuth,
+    requirePermission('manage_counters'),
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body ?? {};
+        const created = await createCounterConfig(req.actor!, {
+          siteId: Number(body.siteId),
+          counterNumber: String(body.counterNumber || ''),
+          counterName: String(body.counterName || ''),
+          primaryPrefixes: String(body.primaryPrefixes || ''),
+          secondaryPrefixes: typeof body.secondaryPrefixes === 'string' ? body.secondaryPrefixes : '',
+          staffName: String(body.staffName || ''),
+          staffCode: String(body.staffCode || ''),
+          staffTitle: typeof body.staffTitle === 'string' ? body.staffTitle : undefined,
+          departmentName: String(body.departmentName || ''),
+        });
+        await broadcastSiteRefresh(created.siteId);
+        res.status(201).json({ counter: created });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/counters/:counterId',
+    requireAuth,
+    requirePermission('manage_counters'),
+    async (req: AuthRequest, res) => {
+      try {
+        const counterId = Number(req.params.counterId);
+        if (!Number.isInteger(counterId)) {
+          res.status(400).json({ error: 'Mã quầy không hợp lệ.' });
+          return;
+        }
+        const body = req.body ?? {};
+        const updated = await updateCounterConfig(req.actor!, counterId, {
+          counterName: typeof body.counterName === 'string' ? body.counterName : undefined,
+          primaryPrefixes:
+            typeof body.primaryPrefixes === 'string' ? body.primaryPrefixes : undefined,
+          secondaryPrefixes:
+            typeof body.secondaryPrefixes === 'string' ? body.secondaryPrefixes : undefined,
+          staffName: typeof body.staffName === 'string' ? body.staffName : undefined,
+          staffCode: typeof body.staffCode === 'string' ? body.staffCode : undefined,
+          staffTitle: typeof body.staffTitle === 'string' ? body.staffTitle : undefined,
+          departmentName:
+            typeof body.departmentName === 'string' ? body.departmentName : undefined,
+          status:
+            body.status === 'OPEN' || body.status === 'PAUSED' || body.status === 'CLOSED'
+              ? body.status
+              : undefined,
+        });
+        await broadcastSiteRefresh(updated.siteId);
+        res.json({ counter: updated });
+      } catch (err) {
+        res
+          .status(err instanceof ForbiddenError ? 403 : 400)
+          .json({ error: getErrorMessage(err) });
+      }
+    },
+  );
+
+  app.get('/api/admin/audit-logs', async (req, res) => {
+    try {
+      const siteId = req.query.siteId ? Number(req.query.siteId) : undefined;
+      const limit = req.query.limit ? Math.min(100, Math.max(5, Number(req.query.limit))) : 40;
+      const logs = await listConfigAuditLogs(Number.isInteger(siteId) ? siteId : undefined, limit);
+      res.json({ logs });
     } catch (err) {
       res.status(500).json({ error: getErrorMessage(err) });
     }

@@ -404,3 +404,34 @@ export interface TimeSlotDTO {
   isFull: boolean;
   isImmediate?: boolean;
 }
+
+export interface AdminUserDTO {
+  id: number;
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'SUPER_ADMIN' | 'SITE_ADMIN' | 'RECEPTIONIST' | 'STAFF' | 'AUDITOR';
+  siteId: number | null;
+  siteCode: string | null;
+  siteName: string | null;
+  assignedCounterId: number | null;
+  assignedCounterNumber: string | null;
+  departmentNote: string | null;
+  isActive: boolean;
+  isPendingLogin: boolean;
+  createdAt: string;
+}
+
+export interface ConfigAuditLogDTO {
+  id: number;
+  actorEmail: string;
+  actorRole: string;
+  siteId: number | null;
+  siteCode: string | null;
+  action: string;
+  targetType: string;
+  targetLabel: string;
+  summary: string;
+  createdAt: string;
+}
+

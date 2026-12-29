@@ -13,21 +13,15 @@ import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   CheckCircle2,
-  Download,
   FileSpreadsheet,
-  Lock,
-  Mail,
   Printer,
   RefreshCw,
-  Save,
-  Settings,
-  Shield,
   Star,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase';
-import type { DashboardAnalyticsDTO, SiteDTO, SystemConfigDTO } from '../types/qms';
+import { ROLE_MAP } from '../lib/rbac';
+import type { AdminUserDTO, DashboardAnalyticsDTO, SiteDTO, SystemConfigDTO } from '../types/qms';
+import ConfigAdminPanel from './ConfigAdminPanel';
 
 interface AdminDashboardViewProps {
   sites: SiteDTO[];
@@ -48,18 +42,42 @@ export default function AdminDashboardView({
   refreshSignal,
   onSitesChanged,
 }: AdminDashboardViewProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('monitor');
+  const [activeTab, setActiveTab] = useState<AdminTab>('config');
   const [roleScope, setRoleScope] = useState<'SUPER_ADMIN' | 'SITE_ADMIN'>('SUPER_ADMIN');
   const [siteFilter, setSiteFilter] = useState<number | 'ALL'>('ALL');
   const [analytics, setAnalytics] = useState<DashboardAnalyticsDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [configDraft, setConfigDraft] = useState<SystemConfigDTO | null>(null);
-  const [marqueeDrafts, setMarqueeDrafts] = useState<Record<number, string>>({});
-  const [urgentDrafts, setUrgentDrafts] = useState<Record<number, string>>({});
-  const [emergencyViDrafts, setEmergencyViDrafts] = useState<Record<number, string>>({});
-  const [emergencyEnDrafts, setEmergencyEnDrafts] = useState<Record<number, string>>({});
+  const [currentUser, setCurrentUser] = useState<AdminUserDTO | null>(null);
   const [saveMessage, setSaveMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isAuthenticated) {
+      setCurrentUser(null);
+      return;
+    }
+    (async () => {
+      try {
+        const res = await authFetch('/api/auth/me');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data.user) {
+          setCurrentUser(data.user);
+          if (data.user.role === 'SITE_ADMIN' && data.user.siteId) {
+            setRoleScope('SITE_ADMIN');
+            setSiteFilter(data.user.siteId);
+          }
+        }
+      } catch {
+        // Ignore transient fetch errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, userEmail]);
 
   const effectiveSiteId =
     roleScope === 'SITE_ADMIN'
@@ -93,23 +111,6 @@ export default function AdminDashboardView({
     return () => clearInterval(timer);
   }, [fetchAnalytics]);
 
-  useEffect(() => {
-    const nextMarquee: Record<number, string> = {};
-    const nextUrgent: Record<number, string> = {};
-    const nextEmVi: Record<number, string> = {};
-    const nextEmEn: Record<number, string> = {};
-    for (const s of sites) {
-      nextMarquee[s.id] = s.marqueeText;
-      nextUrgent[s.id] = s.urgentMarquee ?? '';
-      nextEmVi[s.id] = s.emergencyAlertVi ?? '';
-      nextEmEn[s.id] = s.emergencyAlertEn ?? '';
-    }
-    setMarqueeDrafts(nextMarquee);
-    setUrgentDrafts(nextUrgent);
-    setEmergencyViDrafts(nextEmVi);
-    setEmergencyEnDrafts(nextEmEn);
-  }, [sites]);
-
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!configDraft) return;
@@ -139,96 +140,6 @@ export default function AdminDashboardView({
       });
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleToggleSiteOffline = async (siteId: number, nextOffline: boolean) => {
-    if (!isAuthenticated) {
-      setSaveMessage({
-        type: 'err',
-        text: 'Vui lòng đăng nhập tài khoản Quản trị để chuyển đổi Chế độ Dự phòng Offline.',
-      });
-      return;
-    }
-    setSaveMessage(null);
-    try {
-      const res = await authFetch(`/api/admin/sites/${siteId}/offline`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isOfflineMode: nextOffline }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Thao tác thất bại.');
-      setSaveMessage({
-        type: 'ok',
-        text: nextOffline
-          ? `Đã kích hoạt Chế độ Dự phòng Offline (Local Edge) cho ${data.site.siteName}. Kiosk đã tự ẩn nút QR Online.`
-          : `Đã khôi phục kết nối Cloud & đồng bộ dữ liệu cho ${data.site.siteName}.`,
-      });
-      onSitesChanged();
-      fetchAnalytics();
-    } catch (err) {
-      setSaveMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái mạng.',
-      });
-    }
-  };
-
-  const handleSaveMarquee = async (siteId: number) => {
-    if (!isAuthenticated) {
-      setSaveMessage({
-        type: 'err',
-        text: 'Vui lòng đăng nhập tài khoản Quản trị để cập nhật thông báo chân trang TV.',
-      });
-      return;
-    }
-    try {
-      const res = await authFetch(`/api/admin/sites/${siteId}/marquee`, {
-        method: 'PATCH',
-        body: JSON.stringify({ marqueeText: marqueeDrafts[siteId] }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể lưu thông báo TV.');
-      setSaveMessage({ type: 'ok', text: 'Đã cập nhật dòng chữ chạy TV Sảnh tức thời.' });
-      onSitesChanged();
-    } catch (err) {
-      setSaveMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Lỗi lưu thông báo TV.',
-      });
-    }
-  };
-
-  const handleSaveSiteAlerts = async (
-    siteId: number,
-    override?: { urgentMarquee?: string | null; emergencyAlertVi?: string | null; emergencyAlertEn?: string | null },
-  ) => {
-    if (!isAuthenticated) {
-      setSaveMessage({
-        type: 'err',
-        text: 'Vui lòng đăng nhập tài khoản Quản trị để phát/tắt thông báo khẩn cấp TV.',
-      });
-      return;
-    }
-    try {
-      const payload = override ?? {
-        urgentMarquee: urgentDrafts[siteId] || null,
-        emergencyAlertVi: emergencyViDrafts[siteId] || null,
-        emergencyAlertEn: emergencyEnDrafts[siteId] || null,
-      };
-      const res = await authFetch(`/api/admin/sites/${siteId}/alerts`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể cập nhật thông báo khẩn.');
-      setSaveMessage({ type: 'ok', text: 'Đã cập nhật cảnh báo TV Sảnh tức thời.' });
-      onSitesChanged();
-    } catch (err) {
-      setSaveMessage({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Lỗi cập nhật cảnh báo TV.',
-      });
     }
   };
 
@@ -395,25 +306,35 @@ export default function AdminDashboardView({
       </div>
 
       {/* Sub-Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        {[
-          { id: 'monitor', label: 'Giám sát Trung tâm & Heatmap' },
-          { id: 'performance', label: 'Hiệu suất & Hài lòng tại quầy' },
-          { id: 'traffic', label: 'Lưu lượng & Dự báo' },
-          { id: 'config', label: 'Cấu hình Tham số động & Cảnh báo TV' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as AdminTab)}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === tab.id
-                ? 'bg-[#0047AB] text-white'
-                : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'monitor', label: 'Giám sát Trung tâm & Heatmap' },
+            { id: 'performance', label: 'Hiệu suất & Hài lòng tại quầy' },
+            { id: 'traffic', label: 'Lưu lượng & Dự báo' },
+            { id: 'config', label: 'Quản trị Cấu hình & Phân vai trò' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as AdminTab)}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === tab.id
+                  ? 'bg-[#0047AB] text-white'
+                  : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {currentUser && (
+          <div className="text-xs font-semibold text-slate-600">
+            Vai trò xác thực:{' '}
+            <strong className="text-[#0047AB]">
+              {ROLE_MAP[currentUser.role]?.label ?? currentUser.role}
+            </strong>
+          </div>
+        )}
       </div>
 
       {saveMessage && (
@@ -927,604 +848,21 @@ export default function AdminDashboardView({
               </div>
             )}
 
-            {/* TAB 4: DYNAMIC PARAMETERS & OFFLINE FAILOVER (SRS VI.3.5 & VII.3) */}
+            {/* TAB 4: ROLE-BASED CONFIGURATION ADMINISTRATION */}
             {activeTab === 'config' && configDraft && (
-              <div className="space-y-6">
-                {!isAuthenticated && (
-                  <div className="rounded-2xl bg-blue-50 border border-blue-200 p-5 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-start gap-3">
-                      <Lock className="w-5 h-5 text-[#0047AB] shrink-0 mt-0.5" />
-                      <div>
-                        <div className="text-sm font-bold text-slate-900">
-                          Xác thực Quản trị viên (Firebase Auth)
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          Các thay đổi tham số hệ thống, chế độ Offline Failover và thông báo TV yêu cầu đăng nhập tài khoản Google Quản trị.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={onSignIn}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0047AB] hover:bg-[#003580] text-white text-xs font-bold whitespace-nowrap shrink-0"
-                    >
-                      <Shield className="w-4 h-4" />
-                      Đăng nhập Google Quản trị
-                    </button>
-                  </div>
-                )}
-
-                {isAuthenticated && (
-                  <div className="text-xs text-emerald-700 font-semibold flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4" />
-                    Đã xác thực Quản trị viên: {userEmail}
-                  </div>
-                )}
-
-                {/* Dynamic System Parameters Form (SRS VI.3.5) */}
-                <form
-                  onSubmit={handleSaveConfig}
-                  className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5"
-                >
-                  <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                    <Settings className="w-5 h-5 text-[#0047AB]" />
-                    <h2 className="text-base font-bold text-slate-900">
-                      Tham Số Hệ Thống Cấu Hình Động (Không Hard-code — Mục VI.3.5)
-                    </h2>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Giờ bắt đầu làm việc
-                      </label>
-                      <input
-                        type="time"
-                        value={configDraft.startTime}
-                        onChange={(e) =>
-                          setConfigDraft({ ...configDraft, startTime: e.target.value })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Giờ kết thúc làm việc
-                      </label>
-                      <input
-                        type="time"
-                        value={configDraft.endTime}
-                        onChange={(e) =>
-                          setConfigDraft({ ...configDraft, endTime: e.target.value })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Nghỉ trưa (Trừ khi tính CALC-01)
-                      </label>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <input
-                          type="time"
-                          value={configDraft.lunchStart}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, lunchStart: e.target.value })
-                          }
-                          className="h-10 px-2 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                        <input
-                          type="time"
-                          value={configDraft.lunchEnd}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, lunchEnd: e.target.value })
-                          }
-                          className="h-10 px-2 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Tự động hủy số tồn cuối ngày
-                      </label>
-                      <input
-                        type="text"
-                        value={configDraft.autoCancelTime}
-                        onChange={(e) =>
-                          setConfigDraft({ ...configDraft, autoCancelTime: e.target.value })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Số lần gọi lại tối đa (CALL-02)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={5}
-                        value={configDraft.maxSkippedTimes}
-                        onChange={(e) =>
-                          setConfigDraft({
-                            ...configDraft,
-                            maxSkippedTimes: Number(e.target.value),
-                          })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Độ dài số thứ tự (Ticket Padding)
-                      </label>
-                      <select
-                        value={configDraft.ticketPadding}
-                        onChange={(e) =>
-                          setConfigDraft({
-                            ...configDraft,
-                            ticketPadding: Number(e.target.value),
-                          })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm bg-white"
-                      >
-                        <option value={3}>3 chữ số (001)</option>
-                        <option value={4}>4 chữ số (0001)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Bước nhảy chèn VIP (QUE-02)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={10}
-                        value={configDraft.vipDelaySteps}
-                        onChange={(e) =>
-                          setConfigDraft({
-                            ...configDraft,
-                            vipDelaySteps: Number(e.target.value),
-                          })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Ngưỡng cảnh báo Đỏ Đang chờ
-                      </label>
-                      <input
-                        type="number"
-                        min={3}
-                        max={100}
-                        value={configDraft.waitingAlertThreshold}
-                        onChange={(e) =>
-                          setConfigDraft({
-                            ...configDraft,
-                            waitingAlertThreshold: Number(e.target.value),
-                          })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Appendix v2.1.1 Section 9: Queue Protection, Calling, Kiosk/TV & Anti-Proxy Parameters */}
-                  <div className="pt-4 border-t border-slate-100 space-y-4">
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#002A66]">
-                      Nhóm tham số Hàng đợi 5 hạng &amp; Quy tắc bảo vệ (Phụ lục Mục 3.3 &amp; 9)
-                    </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Delay Ưu tiên V (Hạng 1)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={configDraft.delayPriority}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, delayPriority: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Delay Đặt lịch (Hạng 2)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={configDraft.delayBooking}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, delayBooking: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Delay Khôi phục (Hạng 3)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={configDraft.delayRestore}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, delayRestore: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Cửa sổ Sắp gọi (Show_Window)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={5}
-                          value={configDraft.showWindow}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, showWindow: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nhường tối đa (Max_Overtake)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={10}
-                          value={configDraft.maxOvertake}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, maxOvertake: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Khóa sau chờ (phút)
-                        </label>
-                        <input
-                          type="number"
-                          min={10}
-                          max={120}
-                          value={configDraft.waitLockMinutes}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, waitLockMinutes: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#002A66] pt-2">
-                      Gọi số, Chế độ gộp loa TV, Phiếu XN &amp; Chống bấm hộ
-                    </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Giãn cách gọi lại (giây)
-                        </label>
-                        <input
-                          type="number"
-                          min={5}
-                          max={60}
-                          value={configDraft.recallGapSeconds}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, recallGapSeconds: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Giữ số nhỡ (phút)
-                        </label>
-                        <input
-                          type="number"
-                          min={5}
-                          max={90}
-                          value={configDraft.pendingTimeMinutes}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, pendingTimeMinutes: Number(e.target.value) })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Cảnh báo gọi chỉ định (%)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={50}
-                          value={configDraft.manualCallAlertPercent}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              manualCallAlertPercent: Number(e.target.value),
-                            })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Hiệu lực phiếu XN (phút)
-                        </label>
-                        <input
-                          type="number"
-                          min={10}
-                          max={120}
-                          value={configDraft.priorityPendingValidMin}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              priorityPendingValidMin: Number(e.target.value),
-                            })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Ngưỡng bấm hộ (ms)
-                        </label>
-                        <input
-                          type="number"
-                          min={300}
-                          max={5000}
-                          step={100}
-                          value={configDraft.proxyThresholdMs}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              proxyThresholdMs: Number(e.target.value),
-                            })
-                          }
-                          className="w-full h-9 px-2.5 rounded-lg border border-slate-300 font-mono text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Chế độ loa TV Sảnh
-                        </label>
-                        <select
-                          value={configDraft.callMergeMode}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              callMergeMode: e.target.value === 'batch' ? 'batch' : 'sequential',
-                            })
-                          }
-                          className="w-full h-9 px-2 rounded-lg border border-slate-300 bg-white text-xs font-bold"
-                        >
-                          <option value="sequential">(a) Tuần tự từng số</option>
-                          <option value="batch">(b) Gộp tối đa 3 số</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-6 pt-1 text-xs font-bold text-slate-800">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={configDraft.allowManualCall}
-                          onChange={(e) =>
-                            setConfigDraft({ ...configDraft, allowManualCall: e.target.checked })
-                          }
-                          className="w-4 h-4 accent-[#0047AB]"
-                        />
-                        Cho phép Gọi số chỉ định
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={configDraft.manualReasonRequired}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              manualReasonRequired: e.target.checked,
-                            })
-                          }
-                          className="w-4 h-4 accent-[#0047AB]"
-                        />
-                        Bắt buộc lý do khi gọi vượt lượt
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
-                    <div>
-                      <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1">
-                        <Mail className="w-3.5 h-3.5 text-[#0047AB]" />
-                        Danh sách Email Lãnh đạo nhận Daily Snapshot (17:30 hàng ngày)
-                      </label>
-                      <input
-                        type="text"
-                        value={configDraft.dailyReportEmails}
-                        onChange={(e) =>
-                          setConfigDraft({ ...configDraft, dailyReportEmails: e.target.value })
-                        }
-                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
-                      />
-                    </div>
-
-                    <div className="flex items-end">
-                      <label className="flex items-center gap-2.5 text-sm font-semibold text-slate-800 cursor-pointer h-10">
-                        <input
-                          type="checkbox"
-                          checked={configDraft.enforceWorkingHours}
-                          onChange={(e) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              enforceWorkingHours: e.target.checked,
-                            })
-                          }
-                          className="w-4 h-4 accent-[#0047AB]"
-                        />
-                        Chặn Kiosk in vé ngoài giờ làm việc ({configDraft.startTime} -{' '}
-                        {configDraft.endTime})
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#0047AB] hover:bg-[#003580] text-white text-sm font-bold"
-                    >
-                      <Save className="w-4 h-4" />
-                      {saving ? 'Đang lưu...' : 'Lưu cấu hình toàn hệ thống'}
-                    </button>
-                  </div>
-                </form>
-
-                {/* Multi-site Offline Failover & TV Marquee Control (SRS VII.3 & III.3.2) */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      Điều Khiển Chế Độ Dự Phòng Offline (Local Edge) &amp; Dòng Chạy TV Sảnh
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Khi bật chế độ Offline cho 1 khu vực (mô phỏng đứt cáp Internet lên Cloud), Kiosk khu vực đó tự ẩn quét QR Booking nhưng vẫn cấp số vãng lai bình thường.
-                    </p>
-                  </div>
-
-                  <div className="divide-y divide-slate-100">
-                    {sites.map((s) => (
-                      <div key={s.id} className="py-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <div className="text-sm font-bold text-slate-900">
-                              <span className="font-mono text-[#0047AB] mr-2">{s.siteCode}</span>
-                              {s.siteName}
-                            </div>
-                            <div className="text-xs text-slate-500">{s.address}</div>
-                          </div>
-
-                          <button
-                            onClick={() => handleToggleSiteOffline(s.id, !s.isOfflineMode)}
-                            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
-                              s.isOfflineMode
-                                ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                                : 'bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                            }`}
-                          >
-                            {s.isOfflineMode ? (
-                              <>
-                                <WifiOff className="w-4 h-4" />
-                                Đang Offline Edge (Bấm để đồng bộ Cloud)
-                              </>
-                            ) : (
-                              <>
-                                <Wifi className="w-4 h-4" />
-                                Kết nối Cloud bình thường (Mô phỏng Offline)
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={marqueeDrafts[s.id] ?? s.marqueeText}
-                            onChange={(e) =>
-                              setMarqueeDrafts({ ...marqueeDrafts, [s.id]: e.target.value })
-                            }
-                            className="flex-1 h-10 px-3 rounded-lg border border-slate-300 text-xs"
-                          />
-                          <button
-                            onClick={() => handleSaveMarquee(s.id)}
-                            className="px-4 h-10 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 whitespace-nowrap shrink-0"
-                          >
-                            Cập nhật chữ chạy TV
-                          </button>
-                        </div>
-
-                        {/* Appendix Section 5.3: Urgent Red Marquee & Fullscreen Bilingual Emergency Alert */}
-                        <div className="rounded-xl bg-red-50/70 border border-red-200 p-3.5 space-y-2.5">
-                          <p className="text-[11px] font-extrabold uppercase text-[#DA251D]">
-                            Cảnh báo Khẩn trên TV Sảnh (Chữ chạy đỏ / Toàn màn hình song ngữ)
-                          </p>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                            <input
-                              type="text"
-                              value={urgentDrafts[s.id] ?? ''}
-                              onChange={(e) =>
-                                setUrgentDrafts({ ...urgentDrafts, [s.id]: e.target.value })
-                              }
-                              placeholder="Chữ chạy đỏ khẩn (để trống = tắt)..."
-                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
-                            />
-                            <input
-                              type="text"
-                              value={emergencyViDrafts[s.id] ?? ''}
-                              onChange={(e) =>
-                                setEmergencyViDrafts({ ...emergencyViDrafts, [s.id]: e.target.value })
-                              }
-                              placeholder="Khẩn toàn màn hình (Tiếng Việt)..."
-                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
-                            />
-                            <input
-                              type="text"
-                              value={emergencyEnDrafts[s.id] ?? ''}
-                              onChange={(e) =>
-                                setEmergencyEnDrafts({ ...emergencyEnDrafts, [s.id]: e.target.value })
-                              }
-                              placeholder="Emergency Fullscreen (English)..."
-                              className="h-9 px-3 rounded-lg border border-red-200 bg-white text-xs"
-                            />
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleSaveSiteAlerts(s.id)}
-                              className="px-3.5 py-1.5 rounded-lg bg-[#DA251D] hover:bg-[#B81C15] text-white text-xs font-extrabold"
-                            >
-                              Phát cảnh báo lên TV Sảnh
-                            </button>
-                            {(s.urgentMarquee || s.emergencyAlertVi) && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleSaveSiteAlerts(s.id, {
-                                    urgentMarquee: null,
-                                    emergencyAlertVi: null,
-                                    emergencyAlertEn: null,
-                                  })
-                                }
-                                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-bold"
-                              >
-                                Tắt toàn bộ cảnh báo khẩn
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <ConfigAdminPanel
+                sites={sites}
+                isAuthenticated={isAuthenticated}
+                userEmail={userEmail}
+                currentUser={currentUser}
+                onSignIn={onSignIn}
+                configDraft={configDraft}
+                setConfigDraft={setConfigDraft}
+                onSaveConfig={handleSaveConfig}
+                savingConfig={saving}
+                onSitesChanged={onSitesChanged}
+                onRefreshAnalytics={fetchAnalytics}
+              />
             )}
           </>
         )

@@ -72,9 +72,26 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   displayName: text('display_name'),
-  role: text('role').notNull().default('SUPER_ADMIN'), // SUPER_ADMIN, SITE_ADMIN, RECEPTIONIST, STAFF, CITIZEN
+  role: text('role').notNull().default('STAFF'), // SUPER_ADMIN, SITE_ADMIN, RECEPTIONIST, STAFF, AUDITOR
   siteId: integer('site_id').references(() => sites.id),
+  assignedCounterId: integer('assigned_counter_id'),
+  departmentNote: text('department_note'),
+  isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const configAuditLogs = pgTable('config_audit_logs', {
+  id: serial('id').primaryKey(),
+  actorUid: text('actor_uid').notNull(),
+  actorEmail: text('actor_email').notNull(),
+  actorRole: text('actor_role').notNull(),
+  siteId: integer('site_id').references(() => sites.id),
+  action: text('action').notNull(),
+  targetType: text('target_type').notNull(), // SYSTEM_CONFIG, USER, SERVICE, COUNTER, SITE
+  targetLabel: text('target_label').notNull(),
+  summary: text('summary').notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
 });
 
 export const bookings = pgTable('bookings', {
